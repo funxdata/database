@@ -44,9 +44,84 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
         run: cargo build --release
+
+      # 记录本平台产物的 SHA-256，供 merge job 合并回共享清单。
+      - name: Record export sha256
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          node -e '
+          const fs = require("fs");
+          const path = require("path");
+          const crypto = require("crypto");
+          const platform = process.env.PLATFORM;
+          const manifest = JSON.parse(fs.readFileSync("dytes.json", "utf8"));
+          const entries = manifest["platform-exports"][platform];
+          const exports = Object.keys(entries).map((source) => ({
+            source,
+            file: entries[source],
+            sha256: crypto.createHash("sha256").update(fs.readFileSync(source)).digest("hex"),
+          }));
+          fs.mkdirSync("signatures", { recursive: true });
+          fs.writeFileSync(path.join("signatures", platform + ".json"), JSON.stringify({ platform, exports }));
+          for (const entry of exports) console.log(platform, entry.file, entry.sha256);
+          '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signature-${{ matrix.platform }}
+          path: signatures/${{ matrix.platform }}.json
+          if-no-files-found: error
+
       # 升级 dytes 时只改这一行的版本
       - name: Publish with dytes
         uses: dytescn/dytes@v0.3.1
         env:
-          # 显式声明平台，避免依赖 runner 上的自动探测。
           DYTES_PLATFORM: ${{ matrix.platform }}
+
+  # dytes 0.3.1 多平台发布时共享清单只合并 checksums，platform-exports 的
+  # sha256 会被最后一个平台覆盖（dytescn/dytes#49）。这里把各平台记录的
+  # sha256 合并回 dytes.json，再以 --manifest-only 方式重写清单。
+  merge:
+    name: Merge manifests
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: signature-*
+          path: signatures
+          merge-multiple: true
+
+      - name: Merge platform sha256 into dytes.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+          const fs = require("fs");
+          const path = require("path");
+          const manifest = JSON.parse(fs.readFileSync("dytes.json", "utf8"));
+          for (const name of fs.readdirSync("signatures")) {
+            if (!name.endsWith(".json")) continue;
+            const record = JSON.parse(fs.readFileSync(path.join("signatures", name), "utf8"));
+            const entries = manifest["platform-exports"][record.platform];
+            for (const { source, file, sha256 } of record.exports) {
+              if (!entries || !(source in entries)) {
+                console.error("清单缺少 " + record.platform + " / " + source);
+                process.exit(1);
+              }
+              const current = entries[source];
+              entries[source] = typeof current === "string" ? { file: current, sha256 } : { ...current, sha256 };
+            }
+          }
+          fs.writeFileSync("dytes.json", JSON.stringify(manifest, null, 2) + "\n");
+          console.log(JSON.stringify(manifest["platform-exports"]));
+          '
+
+      - name: Publish merged manifests
+        uses: dytescn/dytes@v0.3.1
+        with:
+          args: --manifest-only

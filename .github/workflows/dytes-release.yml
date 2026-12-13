@@ -10,65 +10,43 @@ permissions:
   contents: read
 
 jobs:
-  prepare:
-    name: Prepare
+  check:
+    name: Check version
     runs-on: ubuntu-latest
-    outputs:
-      platforms: ${{ steps.meta.outputs.platforms }}
-      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-      - id: meta
+      - name: 版本一致性
         shell: bash
         run: |
           set -euo pipefail
-          version=$(node -p "require('./dytes.json').version")
-          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "${version}" ]; then
+          version=$(python3 -c "import json;print(json.load(open('dytes.json'))['version'])")
+          if [ "${GITHUB_REF_TYPE}" = tag ] && [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
             echo "tag ${GITHUB_REF_NAME} 与 dytes.json 版本 ${version} 不一致" >&2
             exit 1
           fi
-          cargo_version=$(node -e "const fs=require('fs');const m=fs.readFileSync('Cargo.toml','utf8').match(/^version\\s*=\\s*\"([^\"]+)\"/m);process.stdout.write(m?m[1]:'')")
-          if [ "${cargo_version}" != "${version}" ]; then
-            echo "Cargo.toml 版本 ${cargo_version} 与 dytes.json 版本 ${version} 不一致" >&2
-            exit 1
-          fi
-          platforms=$(node -e "const d=require('./dytes.json');const p=Object.keys(d['platform-exports']||{});process.stdout.write(JSON.stringify(p.length?p:['windows']))")
-          echo "platforms=${platforms}" >> "$GITHUB_OUTPUT"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          grep -q "^version = \"${version}\"$" Cargo.toml \
+            || { echo "Cargo.toml 版本与 dytes.json 版本 ${version} 不一致" >&2; exit 1; }
 
   publish:
     name: Publish ${{ matrix.platform }}
-    needs: prepare
+    needs: check
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        platform: ${{ fromJson(needs.prepare.outputs.platforms) }}
-    runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || matrix.platform == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
+        include:
+          - { platform: windows, os: windows-latest }
+          - { platform: linux, os: ubuntu-latest }
+          - { platform: macos, os: macos-latest }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
+      - uses: dtolnay/rust-toolchain@stable
       - name: Build
         run: cargo build --release
-
+      # 升级 dytes 时只改这一行的版本
       - name: Publish with dytes
-        shell: bash
-        run: |
-          set -euo pipefail
-          case "${{ runner.os }}" in
-            Windows) asset="dytes-windows.exe"; bin="dytes.exe" ;;
-            Linux)   asset="dytes-linux.bin";   bin="dytes" ;;
-            macOS)   asset="dytes-macos.bin";   bin="dytes" ;;
-            *) echo "unsupported runner: ${{ runner.os }}" >&2; exit 1 ;;
-          esac
-          bin_dir="${RUNNER_TEMP}/dytes-bin"
-          mkdir -p "${bin_dir}"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
-            "https://github.com/dytescn/dytes/releases/download/v0.3.1/${asset}" \
-            -o "${bin_dir}/${bin}"
-          chmod +x "${bin_dir}/${bin}"
-          "${bin_dir}/${bin}" --version
-          "${bin_dir}/${bin}" publish
+        uses: dytescn/dytes@v0.3.1
+        env:
+          # 显式声明平台，避免依赖 runner 上的自动探测。
+          DYTES_PLATFORM: ${{ matrix.platform }}

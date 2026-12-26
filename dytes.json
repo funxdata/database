@@ -1,7 +1,7 @@
 {
   "name": "database",
   "uuid": "e754edcb-7046-4ce9-bc85-92e27b82a8ce",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "description": "system for database management",
   "keywords": [
     "database",
@@ -11,13 +11,19 @@
   "type": "sys",
   "license": "MIT",
   "platform-exports": {
-    "windows": {
+    "windows_x64": {
       "./target/release/database.dll": "database.dll"
     },
-    "linux": {
+    "linux_x64": {
       "./target/release/libdatabase.so": "database.so"
     },
-    "macos": {
+    "linux_arm64": {
+      "./target/release/libdatabase.so": "database.alib"
+    },
+    "macos_x64": {
+      "./target/release/libdatabase.dylib": "database.dylib"
+    },
+    "macos_arm64": {
       "./target/release/libdatabase.dylib": "database.dylib"
     }
   }
